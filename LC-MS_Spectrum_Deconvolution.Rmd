@@ -1,0 +1,278 @@
+---
+title: "LC-MS Spectrum deconvolution"
+author: "Jefferson Pastuna"
+date: "2025-09-15"
+output:
+  github_document:
+    toc: true
+    toc_depth: 3
+---
+
+```{r, include=FALSE}
+
+knitr::opts_chunk$set(echo = TRUE)
+usethis::git_vaccinate()
+
+```
+
+## Introduction
+
+This is an R Markdown document...
+
+## Before to start
+
+The *.row files was...
+
+## MetaboMSDIA workflow
+
+The first step...
+
+```{r echo=TRUE, message=FALSE, warning=FALSE, error=FALSE, results='hide'}
+
+# Loading the required packages
+library(xcms)
+library(xlsx)
+library(dplyr)
+library(CAMERA)
+library(Spectra)
+library(readxl)
+library(MSnbase)
+library(dplyr)
+
+```
+
+Loading the chromatogram file...
+
+```{r echo=TRUE, message=FALSE, warning=FALSE, error=FALSE}
+
+#Loading de mzXML file containing DIA information
+mzxml_files_Neg1 <- list.files(path = "Data/MetaboMSDIA/", pattern="10to20eV_neg.mzML",
+                               full.names = TRUE)
+
+#Getting MS1 information
+Data0ondisk_Neg1 <- readMSData(mzxml_files_Neg1, msLevel = 1, mode = "onDisk")
+
+#Getting all MS level
+Dataondisk_Neg1 <- readMSData(mzxml_files_Neg1, mode = "onDisk")
+
+#Getting MS2 information
+Data10ondisk_Neg1 <- Dataondisk_Neg1[collisionEnergy(Dataondisk_Neg1)=="10"]
+#Extraction of MS1 information as potential precursor ions
+Peaks0_Neg1 <- findChromPeaks(Data0ondisk_Neg1,
+                              param = CentWaveParam(ppm = 35,
+                                                    peakwidth = c(0,30),
+                                                    snthresh = 30))
+Peaks0_Pre_Neg1 <- chromPeaks(Peaks0_Neg1)
+write.xlsx(Peaks0_Pre_Neg1, "Result/MetaboMSDIA/Peaks0_Pre_Neg1.xlsx",
+           sheetName="Sheet1", col.names = TRUE, row.names = TRUE, append = FALSE) 
+
+#Extraction of MS2 information as potential product ions
+Peaks10_Neg1 <- findChromPeaks(Data10ondisk_Neg1,
+                               param = CentWaveParam(ppm = 40,
+                                                     peakwidth = c(0,30),
+                                                     snthresh = 40), msLevel = 2L)
+Peaks10final_Neg1 <- chromPeaks(Peaks10_Neg1)
+CEinfo <- matrix(ncol = 1, nrow = nrow(Peaks10final_Neg1))
+colnames(CEinfo)<-"CE"
+CEinfo[is.na(CEinfo)] <- 10
+Peaks10final_Neg1 <- cbind(Peaks10final_Neg1,CEinfo)
+write.xlsx(Peaks10final_Neg1, "Result/MetaboMSDIA/Peaks10final_Neg1.xlsx",
+           sheetName = "Sheet1", col.names = TRUE, row.names = TRUE, append = FALSE)
+
+```
+
+Filtering steps...
+
+```{r echo=TRUE, message=FALSE, warning=FALSE, error=FALSE}
+
+#Removing isotopes
+xset <- as(Peaks0_Neg1,"xcmsSet")
+for(i in 1:27){                                 # for 27 samples
+  xset1 <- xset[, xset@phenoData[i,]]
+  xa <- annotate(xset1, polarity = "negative")
+  peaklist1 <- getPeaklist(xa)
+  peaklist1$sample <- i
+  peaklist <- rbind(peaklist, peaklist1)
+  }
+preisotopestoremove <- peaklist[!(peaklist[,"isotopes"]==""),]
+isotopestoremove <- subset(preisotopestoremove,!(endsWith(preisotopestoremove$isotopes,'[M]-')))
+Peaks0_Neg1_noisotop <- Peaks0_Pre_Neg1[!(paste(Peaks0_Pre_Neg1 [,1], Peaks0_Pre_Neg1 [,4]) %in%
+                                            paste(isotopestoremove[,1],isotopestoremove[,4])),]
+write.xlsx(Peaks0_Neg1_noisotop, "Result/MetaboMSDIA/Peaks0_Neg1_noisotop.xlsx",
+           sheetName = "Sheet1", col.names = TRUE, row.names = TRUE, append = FALSE)
+
+#Removing in source fragmentation
+ListToRemoveFragmentinChamber <- rep("NA",nrow(Peaks0_Neg1_noisotop))
+RTtolerance <- 1.2
+mztoleranceppm <- 10
+FileLowCEtocompare <- Peaks10final_Neg1
+n = 1
+while(n<(nrow(Peaks0_Neg1_noisotop)+1)){
+  m=1
+  while(m<(nrow(FileLowCEtocompare)+1)){
+    if(abs(Peaks0_Neg1_noisotop[n,"rt"]-FileLowCEtocompare[m,"rt"])<RTtolerance){
+      if(abs((Peaks0_Neg1_noisotop[n,"mz"]-FileLowCEtocompare[m,"mz"])*1000000/Peaks0_Neg1_noisotop[n,"mz"])<mztoleranceppm){
+        if(Peaks0_Neg1_noisotop[n,"maxo"]<FileLowCEtocompare[m,"maxo"]){
+          ListToRemoveFragmentinChamber[n]<-"remove"
+          m <- m + 1}
+        else {m <- m + 1}}
+      else{m <- m + 1}}
+    else{m <- m + 1}}
+  n <- n + 1}
+if(length(which(ListToRemoveFragmentinChamber=="remove"))==0){
+  Peaks0_Neg1_noisotop_nofragm<-Peaks0_Neg1_noisotop}else{
+    Peaks0fragmentinchamber<-Peaks0_Neg1_noisotop[(which(ListToRemoveFragmentinChamber=="remove")),]
+    Peaks0_Neg1_noisotop_nofragm<-Peaks0_Neg1_noisotop[-c(which(ListToRemoveFragmentinChamber=="remove")),]
+    write.xlsx(Peaks0fragmentinchamber,"Result/MetaboMSDIA/Peaks0_Neg1_fragmentsinchamber.xlsx",
+               sheetName = "Sheet1",col.names = TRUE,row.names = TRUE, append = FALSE)}
+write.xlsx(Peaks0_Neg1_noisotop_nofragm, "Result/MetaboMSDIA/Peaks0_Neg1_noisotop_nofragm.xlsx",
+           sheetName = "Sheet1",col.names = TRUE, row.names = TRUE, append = FALSE)
+
+#Optional filter by peak height, area or sn
+Peaks0preprefiltering_Neg1 <- subset(Peaks0_Neg1_noisotop_nofragm,
+                                     Peaks0_Neg1_noisotop_nofragm[,"into"] > 0)
+Peaks0prefiltering_Neg1 <- subset(Peaks0preprefiltering_Neg1,
+                                  Peaks0preprefiltering_Neg1[,"maxo"] > 0)
+Peaks0filtered_Neg1 <- subset(Peaks0prefiltering_Neg1,
+                              Peaks0prefiltering_Neg1[,"sn"] > 0)
+write.xlsx(Peaks0filtered_Neg1, "Result/MetaboMSDIA/Peaks0filtered_Neg1.xlsx", sheetName = "Sheet1",
+           col.names = TRUE, row.names = TRUE, append = FALSE)
+CEinfo <- matrix(ncol=1,nrow=nrow(Peaks0filtered_Neg1))
+colnames(CEinfo) <- "CE"
+CEinfo[is.na(CEinfo)] <- 0
+Peaks0filtered_Neg1 <- cbind(Peaks0filtered_Neg1,CEinfo)
+
+```
+
+MS2 mass spectrum construction
+
+```{r echo=TRUE, message=FALSE, warning=FALSE, error=FALSE}
+
+#Association between precursors and products
+RTtolerance <- 0.9 
+MS2spectraCE10_Neg1 <- matrix(ncol = (3+ncol(Peaks0filtered_Neg1)+ncol(Peaks10final_Neg1)),
+                              nrow = 0)
+colnames(MS2spectraCE10_Neg1) <- c("PrecursorID",(colnames(Peaks0filtered_Neg1)),
+                                   "ProductID",(colnames(Peaks10final_Neg1)),
+                                   "RTdiff")
+n = 1
+while (n<(nrow(Peaks0filtered_Neg1)+1)){
+  m = 1
+  while (m<(nrow(Peaks10final_Neg1)+1)){
+    if(abs(Peaks0filtered_Neg1[n,"rt"]-Peaks10final_Neg1[m,"rt"])<RTtolerance){
+      MS2spectraCE10_Neg1 <- rbind(MS2spectraCE10_Neg1,
+                                   c(rownames(Peaks0filtered_Neg1)[n],
+                                     Peaks0filtered_Neg1[n,],
+                                     rownames(Peaks10final_Neg1)[m],
+                                     Peaks10final_Neg1[m,],
+                                     abs(Peaks0filtered_Neg1[n,"rt"]-Peaks10final_Neg1[m,"rt"])))
+      m <- m + 1}
+    else {
+      m <- m + 1}}
+  n <- n + 1}
+write.csv(MS2spectraCE10_Neg1, "Result/MetaboMSDIA/MS2spectraCE10_Neg1.csv", row.names = F)
+
+#Calculating parameters for filtering MS2 spectra
+Corresults010_Neg1 <- matrix(ncol=5,nrow=nrow(MS2spectraCE10_Neg1))
+colnames(Corresults010_Neg1) <- c("CoefCor","PvalueCor","WilcoxPvalue","WilcoxPvaluePaired","PPS")
+MS2spectraCE10Cor_Neg1 <- cbind(MS2spectraCE10_Neg1,Corresults010_Neg1)
+i = 1
+while (i<(nrow(MS2spectraCE10Cor_Neg1)+1)){
+  mzr010 <- c(as.numeric(MS2spectraCE10Cor_Neg1[i,3]),as.numeric(MS2spectraCE10Cor_Neg1[i,4]))
+  rtr010 <- c(as.numeric(MS2spectraCE10Cor_Neg1[i,6]),as.numeric(MS2spectraCE10Cor_Neg1[i,7]))
+  mzr10 <- c(as.numeric(MS2spectraCE10Cor_Neg1[i,15]),as.numeric(MS2spectraCE10Cor_Neg1[i,16]))
+  chrom010 <- chromatogram(Data0ondisk_Neg1,mz=mzr010,rt=rtr010, msLevel = 1L)
+  chrom10 <- chromatogram(Data10ondisk_Neg1,mz=mzr10,rt=rtr010, msLevel = 2L)
+  if(min(c(length(chrom010@.Data[[1]]@intensity[!is.na(chrom010@.Data[[1]]@intensity)]),
+           length(chrom10@.Data[[1]]@intensity[!is.na(chrom10@.Data[[1]]@intensity)])))==0){
+    MS2spectraCE10Cor_Neg1[i,"PPS"] <- "NA"}
+  else{
+    fprec <- (as.numeric(MS2spectraCE10Cor_Neg1[i,7])-
+                as.numeric(chrom010@.Data[[1]]@rtime)[which.max(chrom010@.Data[[1]]@intensity)])/
+      (as.numeric(chrom010@.Data[[1]]@rtime)[which.max(chrom010@.Data[[1]]@intensity)]-
+         as.numeric(MS2spectraCE10Cor_Neg1[i,6]))
+    fprod <- (as.numeric(MS2spectraCE10Cor_Neg1[i,7])-
+                as.numeric(chrom10@.Data[[1]]@rtime)[which.max(chrom10@.Data[[1]]@intensity)])/
+      (as.numeric(chrom10@.Data[[1]]@rtime)[which.max(chrom10@.Data[[1]]@intensity)]-
+         as.numeric(MS2spectraCE10Cor_Neg1[i,6]))
+    MS2spectraCE10Cor_Neg1[i,"PPS"] <- (fprec/fprod)}
+  length(chrom010@.Data[[1]]@intensity) <- min(c(length(chrom010@.Data[[1]]@intensity),
+                                                 length(chrom10@.Data[[1]]@intensity)))
+  length(chrom10@.Data[[1]]@intensity) <- min(c(length(chrom010@.Data[[1]]@intensity),
+                                                length(chrom10@.Data[[1]]@intensity)))
+  intensitiestable <- matrix(ncol=2,nrow=min(c(length(chrom010@.Data[[1]]@intensity),
+                                               length(chrom10@.Data[[1]]@intensity))))
+  intensitiestable[,1] <- chrom010@.Data[[1]]@intensity
+  intensitiestable[,2] <- chrom10@.Data[[1]]@intensity
+  intensitiestablefinal <- intensitiestable[complete.cases(intensitiestable), ]
+  if(length(intensitiestablefinal)<16){
+    MS2spectraCE10Cor_Neg1[i,"CoefCor"] <- "error"
+    MS2spectraCE10Cor_Neg1[i,"PvalueCor"] <- "error"
+    MS2spectraCE10Cor_Neg1[i,"WilcoxPvaluePaired"] <- "InsufData"
+    if(length(intensitiestablefinal)==0){
+      MS2spectraCE10Cor_Neg1[i,"WilcoxPvalue"] <- "NA"}else{
+        bb <- wilcox.test(chrom010@.Data[[1]]@intensity,chrom10@.Data[[1]]@intensity)
+        MS2spectraCE10Cor_Neg1[i,"WilcoxPvalue"] <- bb$p.value}
+    i <- i + 1}
+  else{
+    aa <- cor.test(intensitiestablefinal[,1],intensitiestablefinal[,2],method="pearson")
+    MS2spectraCE10Cor_Neg1[i,"CoefCor"] <- aa$estimate
+    MS2spectraCE10Cor_Neg1[i,"PvalueCor"] <- aa$p.value
+    bb <- wilcox.test(intensitiestablefinal[,1],intensitiestablefinal[,2])
+    MS2spectraCE10Cor_Neg1[i,"WilcoxPvalue"] <- bb$p.value
+    bbb <- wilcox.test(intensitiestablefinal[,1],intensitiestablefinal[,2],paired=TRUE)
+    MS2spectraCE10Cor_Neg1[i,"WilcoxPvaluePaired"] <- bbb$p.value
+    i <- i + 1}
+  }
+write.csv(MS2spectraCE10Cor_Neg1,"Result/MetaboMSDIA/MS2spectraCE10_withCorrelation_Neg1.csv",row.names = F)
+
+#Getting the final matrix or dataset
+FINAL <- rbind(MS2spectraCE10_Neg1)
+FINAL <- FINAL[order(as.numeric(FINAL[,15]), decreasing = F), ]
+FINAL <- FINAL[order(FINAL[,"PrecursorID"], decreasing = F), ]
+FINAL[,"ProductID"] <- paste(FINAL[,"ProductID"],FINAL[,26],sep=".")
+Diff <- matrix(ncol=2,nrow=nrow(FINAL))
+colnames(Diff) <- c("WidthDiff","mzDiff")
+FINAL <- cbind(FINAL,Diff)
+FINAL[,"WidthDiff"] <- (as.numeric(FINAL[,6])-as.numeric(FINAL[,7]))-(as.numeric(FINAL[,19])-as.numeric(FINAL[,20]))
+FINAL <- subset(FINAL,abs(as.numeric(FINAL[,"WidthDiff"]))<10)
+FINAL[,"mzDiff"] <- (as.numeric(FINAL[,2])-as.numeric(FINAL[,15]))
+write.csv(FINAL, "Result/MetaboMSDIA/FINAL.csv", row.names = F)
+
+```
+
+Converting the final matrix into Spectra object for identification purposes
+
+```{r echo=TRUE, message=FALSE, warning=FALSE, error=FALSE}
+
+#multiplexed MS2 spectra
+FINALSpectra <- LoadtoSpectra(FINAL, DefinedPolarity = 0L)
+
+#Needed function:
+LoadtoSpectra <- function(FINAL,DefinedPolarity=0L){
+  FINALforSpectra <- as.data.frame(FINAL[,c(1,2,5,15,23,26)])
+  FINALforSpectraRemovingMzInt <- unique(as.data.frame(FINAL[,c(1,2,5,26)]))
+  FINALforSpectraPreDB <- data.frame(msLevel=rep(2L,nrow(FINALforSpectraRemovingMzInt)),
+                                     polarity=rep(DefinedPolarity,nrow(FINALforSpectraRemovingMzInt)),
+                                     rtime=as.numeric(FINALforSpectraRemovingMzInt[[3]]),
+                                     precursorMz=as.numeric(FINALforSpectraRemovingMzInt[[2]]),
+                                     collisionEnergy=as.numeric(FINALforSpectraRemovingMzInt[[4]]),
+                                     spectrum_id=FINALforSpectraRemovingMzInt[[1]])
+  for(i in (1:nrow(FINALforSpectraRemovingMzInt))){
+    presubset <- subset(FINALforSpectra,FINALforSpectra[[1]]==FINALforSpectraRemovingMzInt[[1]][i])
+    subset <- subset(presubset,presubset[[6]]==FINALforSpectraRemovingMzInt[[4]][i])
+    subset <- arrange(subset,as.numeric(subset[[4]]))
+    FINALforSpectraPreDB$mz[i] <- list(subset[[4]])
+    FINALforSpectraPreDB$intensity[i] <- list(subset[[5]])}
+  FINALforSpectraDB <- Spectra(FINALforSpectraPreDB)
+  return(FINALforSpectraDB)}
+
+export(FINALSpectra, MsBackendMsp(), file = "Result/MetaboMSDIA/FINALSpectra.msp")
+
+```
+
+
+
+
+
+
